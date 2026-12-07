@@ -948,8 +948,14 @@ func (ts *Teamserver) TsAgentTickUpdate() {
 			for _, d := range pendingPersist {
 				batch = append(batch, d)
 			}
-			_ = ts.DBMS.DbAgentTickBatch(batch)
-			clear(pendingPersist)
+			if err := ts.DBMS.DbAgentTickBatch(batch); err != nil {
+				logs.Warn("", "DbAgentTickBatch failed for %d agents: %v", len(batch), err)
+				if len(pendingPersist) > 4096 {
+					clear(pendingPersist)
+				}
+			} else {
+				clear(pendingPersist)
+			}
 			lastFlush = time.Now()
 		}
 

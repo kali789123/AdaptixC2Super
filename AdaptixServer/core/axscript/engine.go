@@ -71,7 +71,7 @@ func NewScriptEngineFromPath(scriptPath string, manager *ScriptManager) (*Script
 
 	engine := NewScriptEngine(resolved, manager)
 	engine.scriptPath = resolved
-	engine.scriptDir = dir + "/"
+	engine.scriptDir = strings.TrimRight(filepath.ToSlash(dir), "/") + "/"
 	engine.allowedRoots = []string{dir}
 
 	if manager != nil {
@@ -117,8 +117,10 @@ func (e *ScriptEngine) ValidatePath(path string) (string, error) {
 		return "", fmt.Errorf("cannot resolve path: %w", err)
 	}
 
+	realSlash := filepath.ToSlash(real)
 	for _, root := range e.allowedRoots {
-		if strings.HasPrefix(real, root+"/") || real == root {
+		rootSlash := strings.TrimRight(filepath.ToSlash(root), "/")
+		if strings.HasPrefix(realSlash, rootSlash+"/") || realSlash == rootSlash {
 			return real, nil
 		}
 	}
