@@ -1,4 +1,4 @@
-use crate::auth::AuthUser;
+use crate::auth::{AuthUser, ConnectorContext};
 use adaptix_core::Teamserver;
 use adaptix_protocol::{
     McpRequest, McpResponse, McpTextContent, McpTool, TUNNEL_TYPE_SOCKS5,
@@ -18,10 +18,11 @@ pub async fn mcp_get_or_delete() -> StatusCode {
 }
 
 pub async fn mcp_post(
-    State(ts): State<Arc<Teamserver>>,
+    State(ctx): State<Arc<ConnectorContext>>,
     auth: AuthUser,
     body: axum::body::Bytes,
 ) -> Response {
+    let ts = Arc::clone(&ctx.ts);
     let req: McpRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
         Err(e) => {

@@ -175,7 +175,8 @@ pub struct TsTLSConfig {
 impl AdaptixProfile {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ProfileError> {
         let raw = fs::read_to_string(path.as_ref())?;
-        let mut prof: AdaptixProfile = serde_yaml::from_str(&raw)?;
+        let clean = raw.trim_start_matches('\u{feff}');
+        let mut prof: AdaptixProfile = serde_yaml::from_str(clean)?;
         prof.apply_env_overrides();
         prof.apply_defaults();
         Ok(prof)

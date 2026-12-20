@@ -482,9 +482,11 @@ impl Teamserver {
             }
             self.downloads.remove(fid);
             let _ = self.db.download_delete(fid);
+        }
+        if !file_ids.is_empty() {
             let pkt = SyncPacketDownloadDelete {
                 sp_type: TYPE_DOWNLOAD_DELETE,
-                file_id: fid.clone(),
+                file_id: file_ids.to_vec(),
             };
             self.broker
                 .publish_all(&pkt, SYNC_CATEGORY_DOWNLOADS_REALTIME, MsgKind::Event);

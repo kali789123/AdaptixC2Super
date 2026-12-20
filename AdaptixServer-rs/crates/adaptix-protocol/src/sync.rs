@@ -510,6 +510,21 @@ pub struct SyncPacketAgentErrorCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncPacketAgentLocalCommand {
+    pub time: i64,
+    #[serde(rename = "type")]
+    pub sp_type: i32,
+    #[serde(rename = "a_id")]
+    pub agent_id: String,
+    #[serde(rename = "a_cmdline")]
+    pub cmdline: String,
+    #[serde(rename = "a_message")]
+    pub message: String,
+    #[serde(rename = "a_text")]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncPacketAgentConsoleTaskSync {
     #[serde(rename = "type")]
     pub sp_type: i32,

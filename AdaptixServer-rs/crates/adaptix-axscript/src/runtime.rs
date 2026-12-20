@@ -472,20 +472,20 @@ fn install_form_stubs<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     for name in creators {
         form.set(
             name,
-            Function::new(ctx.clone(), |ctx: Ctx<'_>, _: Rest<JsValue<'_>>| {
+            Function::new(ctx.clone(), |ctx: Ctx<'js>, _: Rest<JsValue<'js>>| {
                 make_stub_widget(&ctx)
             })?,
         )?;
     }
     form.set(
         "create_container",
-        Function::new(ctx.clone(), |ctx: Ctx<'_>, _: Rest<JsValue<'_>>| -> rquickjs::Result<Object<'_>> {
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, _: Rest<JsValue<'js>>| -> rquickjs::Result<Object<'js>> {
             let store = Rc::new(RefCell::new(HashMap::<String, Value>::new()));
             let obj = Object::new(ctx.clone())?;
             let s1 = store.clone();
             obj.set(
                 "put",
-                Function::new(ctx.clone(), move |args: Rest<JsValue<'_>>| {
+                Function::new(ctx.clone(), move |args: Rest<JsValue<'js>>| {
                     if args.len() >= 2 {
                         s1.borrow_mut().insert(js_val_str(&args[0]), js_to_json(&args[1]));
                     }
@@ -494,7 +494,7 @@ fn install_form_stubs<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
             let s2 = store;
             obj.set(
                 "get",
-                Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| -> rquickjs::Result<JsValue<'_>> {
+                Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| -> rquickjs::Result<JsValue<'js>> {
                     if let Some(arg) = args.first() {
                         if let Some(v) = s2.borrow().get(&js_val_str(arg)) {
                             return json_to_js(&ctx, v);
@@ -518,7 +518,7 @@ fn install_menu_stubs<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     ] {
         menu.set(
             name,
-            Function::new(ctx.clone(), |ctx: Ctx<'_>, _: Rest<JsValue<'_>>| {
+            Function::new(ctx.clone(), |ctx: Ctx<'js>, _: Rest<JsValue<'js>>| {
                 make_stub_widget(&ctx)
             })?,
         )?;
@@ -549,7 +549,7 @@ fn install_event_stubs<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     }
     ev.set(
         "list",
-        Function::new(ctx.clone(), |ctx: Ctx<'_>, _: Rest<JsValue<'_>>| {
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, _: Rest<JsValue<'js>>| {
             Array::new(ctx.clone())
         })?,
     )?;
@@ -791,7 +791,7 @@ fn build_command_obj<'js>(
     let w9 = worker.clone();
     obj.set(
         "setPreHook",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| -> rquickjs::Result<()> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| -> rquickjs::Result<()> {
             let Some(fn_val) = args.first() else {
                 return Err(throw_js(&ctx, "setPreHook: argument is not a function"));
             };
@@ -809,7 +809,7 @@ fn build_command_obj<'js>(
     let c10 = shared;
     obj.set(
         "__snapshot",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>| -> rquickjs::Result<JsValue<'_>> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<JsValue<'js>> {
             let snap = c10.borrow().clone();
             let mut v = serde_json::to_value(&snap).unwrap_or(Value::Null);
             if let Some(m) = v.as_object_mut() {
@@ -895,7 +895,7 @@ fn build_group_obj<'js>(
     let g3 = shared;
     obj.set(
         "__group_snapshot",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>| -> rquickjs::Result<JsValue<'_>> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<JsValue<'js>> {
             let st = g3.borrow();
             let mut cmds_json = Vec::with_capacity(st.commands.len());
             for c in &st.commands {
@@ -973,7 +973,7 @@ fn install_ax_bridge<'js>(
     let w_cc = worker.clone();
     ax.set(
         "create_command",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| {
             let def = CommandDef {
                 name: args.first().map(js_val_str).unwrap_or_default(),
                 description: args.get(1).map(js_val_str).unwrap_or_default(),
@@ -989,7 +989,7 @@ fn install_ax_bridge<'js>(
     // create_commands_group
     ax.set(
         "create_commands_group",
-        Function::new(ctx.clone(), |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| {
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| {
             let mut st = GroupBuilderState::default();
             if args.len() >= 2 {
                 st.name = js_val_str(&args[0]);
@@ -1011,7 +1011,7 @@ fn install_ax_bridge<'js>(
     let w_rcg = worker.clone();
     ax.set(
         "register_commands_group",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| {
             if args.len() < 2 {
                 return;
             }
@@ -1116,7 +1116,7 @@ fn install_ax_bridge<'js>(
     let w_ec = worker.clone();
     ax.set(
         "execute_command",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| -> rquickjs::Result<()> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| -> rquickjs::Result<()> {
             if args.len() < 2 {
                 return Err(throw_js(&ctx, "execute_command requires (agentId, cmdline)"));
             }
@@ -1132,7 +1132,7 @@ fn install_ax_bridge<'js>(
     let w_ea = worker.clone();
     ax.set(
         "execute_alias",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| -> rquickjs::Result<()> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| -> rquickjs::Result<()> {
             if args.len() < 3 {
                 return Err(throw_js(&ctx, "execute_alias requires (agentId, cmdline, aliasCmdline)"));
             }
@@ -1150,7 +1150,7 @@ fn install_ax_bridge<'js>(
     let w_eah = worker.clone();
     ax.set(
         "execute_alias_hook",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| -> rquickjs::Result<()> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| -> rquickjs::Result<()> {
             if args.len() < 5 {
                 return Err(throw_js(&ctx, "execute_alias_hook requires 5 arguments"));
             }
@@ -1172,7 +1172,7 @@ fn install_ax_bridge<'js>(
     let w_eah2 = worker.clone();
     ax.set(
         "execute_alias_handler",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| -> rquickjs::Result<()> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| -> rquickjs::Result<()> {
             if args.len() < 5 {
                 return Err(throw_js(&ctx, "execute_alias_handler requires 5 arguments"));
             }
@@ -1194,7 +1194,7 @@ fn install_ax_bridge<'js>(
     let w_ech = worker.clone();
     ax.set(
         "execute_command_hook",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| -> rquickjs::Result<()> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| -> rquickjs::Result<()> {
             if args.len() < 3 {
                 return Err(throw_js(&ctx, "execute_command_hook requires 3 arguments"));
             }
@@ -1207,7 +1207,7 @@ fn install_ax_bridge<'js>(
     let w_ech2 = worker.clone();
     ax.set(
         "execute_command_handler",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| -> rquickjs::Result<()> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| -> rquickjs::Result<()> {
             if args.len() < 3 {
                 return Err(throw_js(&ctx, "execute_command_handler requires 3 arguments"));
             }
@@ -1361,14 +1361,14 @@ fn install_ax_bridge<'js>(
     let d5 = deps.clone();
     ax.set(
         "agents",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             json_to_js(&ctx, &d5.bridge.agents())
         })?,
     )?;
     let d6 = deps.clone();
     ax.set(
         "agent_info",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| {
             let id = args.first().map(js_val_str).unwrap_or_default();
             let prop = args.get(1).map(js_val_str).unwrap_or_default();
             json_to_js(&ctx, &d6.bridge.agent_info(&id, &prop))
@@ -1377,7 +1377,7 @@ fn install_ax_bridge<'js>(
     let d7 = deps.clone();
     ax.set(
         "ids",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             let v = Value::Array(d7.bridge.agent_ids().into_iter().map(Value::String).collect());
             json_to_js(&ctx, &v)
         })?,
@@ -1385,35 +1385,35 @@ fn install_ax_bridge<'js>(
     let d8 = deps.clone();
     ax.set(
         "credentials",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             json_to_js(&ctx, &d8.bridge.credentials())
         })?,
     )?;
     let d9 = deps.clone();
     ax.set(
         "targets",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             json_to_js(&ctx, &d9.bridge.targets())
         })?,
     )?;
     let d10 = deps.clone();
     ax.set(
         "downloads",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             json_to_js(&ctx, &d10.bridge.downloads())
         })?,
     )?;
     let d11 = deps.clone();
     ax.set(
         "screenshots",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             json_to_js(&ctx, &d11.bridge.screenshots())
         })?,
     )?;
     let d12 = deps.clone();
     ax.set(
         "tunnels",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>| {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
             json_to_js(&ctx, &d12.bridge.tunnels())
         })?,
     )?;
@@ -1692,7 +1692,7 @@ fn install_ax_bridge<'js>(
     let w_vc = worker.clone();
     ax.set(
         "validate_command",
-        Function::new(ctx.clone(), move |ctx: Ctx<'_>, args: Rest<JsValue<'_>>| -> rquickjs::Result<JsValue<'_>> {
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Rest<JsValue<'js>>| -> rquickjs::Result<JsValue<'js>> {
             let id = args.first().map(js_val_str).unwrap_or_default();
             let cmdline = args.get(1).map(js_val_str).unwrap_or_default();
             let deps = w_vc.borrow().deps.clone();

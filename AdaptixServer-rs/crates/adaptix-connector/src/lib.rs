@@ -13,7 +13,7 @@ use auth::{
     subscribe_handler, sync_handler, AuthUser, ConnectorContext, PerIpMinuteLimiter,
 };
 use axum::body::{to_bytes, Body};
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};

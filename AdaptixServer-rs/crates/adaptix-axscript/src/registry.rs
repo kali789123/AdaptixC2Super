@@ -3,7 +3,7 @@ use crate::types::{
     CommandBatch, CommandDef, CommandGroup, ResolvedCommand, SourceType, OS_LINUX, OS_MAC,
     OS_WINDOWS,
 };
-use adaptix_protocol::{AxCommandBatch, CommandGroup as _};
+use adaptix_protocol::AxCommandBatch;
 use parking_lot::RwLock;
 use serde_json::Value;
 use std::collections::HashMap;

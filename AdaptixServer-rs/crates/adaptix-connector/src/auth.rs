@@ -7,7 +7,7 @@ use adaptix_protocol::{
 use adaptix_utils::krypt::{constant_time_str_eq, sha256_hex};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, FromRef, FromRequestParts, Multipart, Query, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Multipart, Query, State};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -37,12 +37,6 @@ pub struct ConnectorContext {
     pub http_error: TsHttpError,
     pub rate_limiter: Option<Arc<PerIpMinuteLimiter>>,
     pub web_ui: Option<crate::webui::WebUiState>,
-}
-
-impl FromRef<Arc<ConnectorContext>> for Arc<Teamserver> {
-    fn from_ref(ctx: &Arc<ConnectorContext>) -> Self {
-        Arc::clone(&ctx.ts)
-    }
 }
 
 pub fn decoy_404_response(err: &TsHttpError) -> Response {

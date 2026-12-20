@@ -122,7 +122,8 @@ impl TunnelManager {
             self.stats.active_channels.fetch_sub(1, Ordering::Relaxed);
         }
         self.stats.active_tunnels.fetch_sub(1, Ordering::Relaxed);
-        Some(entry.data.read().clone())
+        let data = entry.data.read().clone();
+        Some(data)
     }
 
     pub fn stop_tunnel_listeners(&self, tunnel_id: &str) {
