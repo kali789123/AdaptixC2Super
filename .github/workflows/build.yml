@@ -25,9 +25,9 @@ concurrency:
 # ── Release 里放什么 ────────────────────────────────────────────────
 #   adaptixc2-<platform>.tar.gz          ★ Go 完整可部署包：解压即用
 #   AdaptixServer-<platform>             Go 单独服务端二进制 (linux/macos/windows)
-#   adaptixc2-rs-linux-amd64.tar.gz      ★ Rust Core + Go Sidecar 完整可部署包
-#   AdaptixServer-rs-<platform>          Rust Core 服务端二进制 (linux/macos/windows)
-#   adaptix-extender-host-<platform>     Go Extender Sidecar 二进制 (linux/macos/windows)
+#   adaptixc2-rs-linux-amd64.zip         ★ Rust+Sidecar Linux 完整总包（含 .so/Web/BOF/一键装环境脚本）
+#   adaptixc2-rs-MacOs-amd64.zip         ★ Rust+Sidecar macOS Intel 完整总包（含 .so/Web/Kit/一键装环境脚本）
+#   adaptixc2-rs-windows-amd64.zip       ★ Rust+Sidecar Windows 完整总包（含 Web/BOF/一键装环境脚本）
 # ★ 不再有 extenders-dist.zip —— 它的布局是错的（见下面"打包"那一步的注释）。
 jobs:
   prepare-release:
@@ -389,135 +389,8 @@ jobs:
             gh release delete-asset "$TAG" "$a" --yes 2>/dev/null && echo "removed stale asset: $a" || true
           done
 
-  adaptix-server-rs:
-    name: AdaptixServer-rs (${{ matrix.name }})
-    needs: [prepare-release]
-    if: always() && (needs.prepare-release.result == 'success' || github.event_name == 'pull_request')
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-amd64
-            os: ubuntu-24.04
-            rust_toolchain: stable
-            server_bin: adaptix-server
-            sidecar_bin: adaptix-extender-host
-            server_asset: AdaptixServer-rs-linux-amd64
-            sidecar_asset: adaptix-extender-host-linux-amd64
-            cgo: "1"
-          - name: macos
-            os: macos-latest
-            rust_toolchain: stable
-            server_bin: adaptix-server
-            sidecar_bin: adaptix-extender-host
-            server_asset: AdaptixServer-rs-macos
-            sidecar_asset: adaptix-extender-host-macos
-            cgo: "1"
-          - name: windows-amd64
-            os: windows-latest
-            rust_toolchain: stable-x86_64-pc-windows-gnu
-            server_bin: adaptix-server.exe
-            sidecar_bin: adaptix-extender-host.exe
-            server_asset: AdaptixServer-rs-windows-amd64.exe
-            sidecar_asset: adaptix-extender-host-windows-amd64.exe
-            cgo: "0"
-
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ matrix.rust_toolchain }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: AdaptixServer-rs
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: AdaptixServer-rs/go-extender-host/go.mod
-          cache-dependency-path: AdaptixServer-rs/go-extender-host/go.sum
-
-      - name: Build deps (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config patch cmake
-
-      - name: Build deps (Windows — MinGW + patch)
-        if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: true
-          install: >-
-            mingw-w64-x86_64-gcc
-            patch
-
-      - name: Test & build Rust Core (Linux / macOS)
-        if: runner.os != 'Windows'
-        shell: bash
-        working-directory: AdaptixServer-rs
-        run: |
-          set -euxo pipefail
-          cargo test --workspace
-          cargo build --release --bin adaptix-server
-
-      - name: Test & build Rust Core (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: AdaptixServer-rs
-        run: |
-          $env:Path = "C:\msys64\mingw64\bin;C:\msys64\usr\bin;" + $env:Path
-          cargo test --workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --release --bin adaptix-server
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Test & build Go Extender Sidecar (Linux / macOS)
-        if: runner.os != 'Windows'
-        shell: bash
-        working-directory: AdaptixServer-rs/go-extender-host
-        env:
-          CGO_ENABLED: ${{ matrix.cgo }}
-        run: |
-          set -euxo pipefail
-          go test -v ./...
-          # 不能加 -trimpath：保持与 Linux/macOS plugin.Open 宿主一致的导出符号路径
-          go build -ldflags="-s -w" -o "$RUNNER_TEMP/${{ matrix.sidecar_asset }}" ./cmd/extender-host
-
-      - name: Test & build Go Extender Sidecar (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: AdaptixServer-rs/go-extender-host
-        env:
-          CGO_ENABLED: ${{ matrix.cgo }}
-        run: |
-          go test -v ./...
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go build -ldflags="-s -w" -o "$env:RUNNER_TEMP/${{ matrix.sidecar_asset }}" ./cmd/extender-host
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Publish Rust Core + Sidecar binaries to Release
-        if: github.event_name != 'pull_request'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.prepare-release.outputs.tag }}
-        run: |
-          set -euxo pipefail
-          cp "AdaptixServer-rs/target/release/${{ matrix.server_bin }}" "$RUNNER_TEMP/${{ matrix.server_asset }}"
-          ls -lh "$RUNNER_TEMP/${{ matrix.server_asset }}" "$RUNNER_TEMP/${{ matrix.sidecar_asset }}"
-          gh release upload "$TAG" \
-            "$RUNNER_TEMP/${{ matrix.server_asset }}" \
-            "$RUNNER_TEMP/${{ matrix.sidecar_asset }}" \
-            --clobber
-
   adaptix-linux-package-rs:
-    name: Linux package Rust (server + sidecar + plugins + web + kit)
+    name: Rust Package Linux (adaptixc2-rs-linux-amd64.zip)
     needs: [prepare-release]
     if: always() && (needs.prepare-release.result == 'success' || github.event_name == 'pull_request')
     runs-on: ubuntu-24.04
@@ -551,7 +424,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential pkg-config libsqlite3-dev \
-            clang nasm mingw-w64 curl jq patch cmake
+            clang nasm mingw-w64 curl jq patch cmake zip
+
+      - name: Test Rust Core & Go Sidecar
+        run: |
+          set -euxo pipefail
+          (cd AdaptixServer-rs && cargo test --workspace)
+          (cd AdaptixServer-rs/go-extender-host && go test -v ./...)
 
       - name: Build Rust Core + Go Sidecar
         working-directory: AdaptixServer-rs
@@ -594,6 +473,10 @@ jobs:
           cp -f AdaptixServer-rs/dist/adaptixserver "$DIST/"
           cp -f AdaptixServer-rs/dist/adaptix-extender-host "$DIST/"
           cp -f AdaptixServer/profile.yaml AdaptixServer/404page.html AdaptixServer/ssl_gen.sh "$DIST/"
+          cp -f AdaptixServer-rs/scripts/install_beacon_env_linux.sh "$DIST/install_beacon_env.sh"
+          cp -f pre_install_linux_all.sh "$DIST/pre_install_linux_all.sh"
+          sed -i 's/\r$//' "$DIST/install_beacon_env.sh" "$DIST/pre_install_linux_all.sh" "$DIST/ssl_gen.sh"
+          chmod +x "$DIST/adaptixserver" "$DIST/adaptix-extender-host" "$DIST/install_beacon_env.sh" "$DIST/pre_install_linux_all.sh" "$DIST/ssl_gen.sh"
 
           for d in AdaptixServer/extenders/*/dist; do
             [ -d "$d" ] || continue
@@ -665,7 +548,7 @@ jobs:
           fi
           rm -rf data smoke.log server.rsa.crt server.rsa.key
 
-      - name: Publish Rust Linux package to Release
+      - name: Publish adaptixc2-rs-linux-amd64.zip to Release
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -673,6 +556,341 @@ jobs:
           TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           set -euxo pipefail
-          tar czf "$RUNNER_TEMP/adaptixc2-rs-linux-amd64.tar.gz" -C dist-rs .
-          ls -lh "$RUNNER_TEMP/adaptixc2-rs-linux-amd64.tar.gz"
-          gh release upload "$TAG" "$RUNNER_TEMP/adaptixc2-rs-linux-amd64.tar.gz" --clobber
+          (cd dist-rs && zip -qr "$RUNNER_TEMP/adaptixc2-rs-linux-amd64.zip" .)
+          ls -lh "$RUNNER_TEMP/adaptixc2-rs-linux-amd64.zip"
+          gh release upload "$TAG" "$RUNNER_TEMP/adaptixc2-rs-linux-amd64.zip" --clobber
+
+          # 清理历史分散/tar.gz 的 Rust 资产，统一为三平台 .zip 总包
+          for a in adaptixc2-rs-linux-amd64.tar.gz \
+                   AdaptixServer-rs-linux-amd64 \
+                   AdaptixServer-rs-macos \
+                   AdaptixServer-rs-windows-amd64.exe \
+                   adaptix-extender-host-linux-amd64 \
+                   adaptix-extender-host-macos \
+                   adaptix-extender-host-windows-amd64.exe; do
+            gh release delete-asset "$TAG" "$a" --yes 2>/dev/null && echo "removed stale asset: $a" || true
+          done
+
+  adaptix-macos-package-rs:
+    name: Rust Package macOS (adaptixc2-rs-MacOs-amd64.zip)
+    needs: [prepare-release]
+    if: always() && (needs.prepare-release.result == 'success' || github.event_name == 'pull_request')
+    runs-on: macos-15-intel
+    env:
+      VITE_BASE: /bf21a14d8b0eb60f8b95ae0df61162b8/
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: AdaptixServer-rs
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: AdaptixServer/go.mod
+          cache-dependency-path: |
+            AdaptixServer/go.sum
+            AdaptixServer/go.work.sum
+            AdaptixServer-rs/go-extender-host/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: AdaptixWeb/package-lock.json
+
+      - name: Test & build Rust Core + Go Sidecar (darwin/amd64)
+        run: |
+          set -euxo pipefail
+          (cd AdaptixServer-rs && cargo test --workspace && cargo build --release --bin adaptix-server)
+          (cd AdaptixServer-rs/go-extender-host && go test -v ./... && mkdir -p ../dist && CGO_ENABLED=1 go build -ldflags="-s -w" -o ../dist/adaptix-extender-host ./cmd/extender-host)
+
+      - name: Build macOS extenders (.so)
+        working-directory: AdaptixServer
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -ux
+          for d in extenders/*/; do
+            [ -f "$d/Makefile" ] || continue
+            echo "===== macOS extender: $d ====="
+            make -C "$d" all || true
+          done
+
+      - name: Build web console
+        working-directory: AdaptixWeb
+        run: |
+          set -eux
+          npm ci
+          VITE_BASE="$VITE_BASE" npm run build
+          test -f dist/index.html
+          grep -q "$VITE_BASE" dist/index.html
+
+      - name: Assemble dist-rs and smoke test (macOS)
+        run: |
+          set -euo pipefail
+          DIST=dist-rs
+          rm -rf "$DIST"
+          mkdir -p "$DIST/extenders" "$DIST/web"
+          cp -f AdaptixServer-rs/target/release/adaptix-server "$DIST/adaptixserver"
+          cp -f AdaptixServer-rs/dist/adaptix-extender-host "$DIST/adaptix-extender-host"
+          cp -f AdaptixServer/profile.yaml AdaptixServer/404page.html AdaptixServer/ssl_gen.sh "$DIST/"
+          cp -f AdaptixServer-rs/scripts/install_beacon_env_macos.sh "$DIST/install_beacon_env.sh"
+          perl -pi -e 's/\r$//' "$DIST/install_beacon_env.sh" "$DIST/ssl_gen.sh"
+          chmod +x "$DIST/adaptixserver" "$DIST/adaptix-extender-host" "$DIST/install_beacon_env.sh" "$DIST/ssl_gen.sh"
+
+          for d in AdaptixServer/extenders/*/dist; do
+            [ -d "$d" ] || continue
+            p="$(basename "$(dirname "$d")")"
+            mkdir -p "$DIST/extenders/$p"
+            cp -R "$d"/. "$DIST/extenders/$p"/
+          done
+          cp -R AdaptixWeb/dist/. "$DIST/web"/
+          cp -R Extension-Kit "$DIST/Extension-Kit"
+
+          # macOS 冒烟验证：Rust Core + Go Sidecar IPC 握手 + TLS 登录 + MCP
+          SMOKE="$RUNNER_TEMP/smoke-macos"
+          rm -rf "$SMOKE" && mkdir -p "$SMOKE"
+          cat > "$SMOKE/smoke.yaml" <<'EOF'
+          Teamserver:
+            interface: "127.0.0.1"
+            port: 54321
+            endpoint: "/api"
+            password: "changeme"
+            only_password: true
+            cert: "server.rsa.crt"
+            key: "server.rsa.key"
+            tls_autogen: true
+            extenders: []
+            access_token_live_hours: 12
+            refresh_token_live_hours: 168
+          HttpServer:
+            error:
+              status: 404
+              page: "404page.html"
+          EOF
+          cp -f "$DIST/404page.html" "$SMOKE/"
+          "$PWD/$DIST/adaptixserver" -profile "$SMOKE/smoke.yaml" --data-dir "$SMOKE/data" --sidecar "$PWD/$DIST/adaptix-extender-host" > "$SMOKE/smoke.log" 2>&1 &
+          SRV_PID=$!
+          trap 'kill $SRV_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:38213/debug/health | grep -q '"sidecar_alive":true'; then
+              break
+            fi
+            sleep 0.5
+          done
+          HEALTH="$(curl -sf http://127.0.0.1:38213/debug/health || true)"
+          echo "macOS Health: $HEALTH"
+          echo "$HEALTH" | grep -q '"sidecar_alive":true' || { cat "$SMOKE/smoke.log"; exit 1; }
+
+          TOK="$(curl -sk -X POST https://127.0.0.1:54321/api/login \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"ci","password":"changeme","version":"1.2"}' | jq -r '.access_token')"
+          test -n "$TOK" && [ "$TOK" != "null" ] || { cat "$SMOKE/smoke.log"; exit 1; }
+
+          TOOLS_CNT="$(curl -sk -X POST https://127.0.0.1:54321/api/mcp \
+            -H 'Content-Type: application/json' \
+            -H "Authorization: Bearer $TOK" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq '.result.tools | length')"
+          echo "macOS MCP tools count: $TOOLS_CNT"
+          [ "$TOOLS_CNT" -ge 24 ] || { cat "$SMOKE/smoke.log"; exit 1; }
+
+          kill "$SRV_PID" || true
+          wait "$SRV_PID" || true
+          trap - EXIT
+          rm -rf "$SMOKE"
+
+      - name: Publish adaptixc2-rs-MacOs-amd64.zip to Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          set -euxo pipefail
+          (cd dist-rs && zip -qr "$RUNNER_TEMP/adaptixc2-rs-MacOs-amd64.zip" .)
+          ls -lh "$RUNNER_TEMP/adaptixc2-rs-MacOs-amd64.zip"
+          gh release upload "$TAG" "$RUNNER_TEMP/adaptixc2-rs-MacOs-amd64.zip" --clobber
+
+  adaptix-windows-package-rs:
+    name: Rust Package Windows (adaptixc2-rs-windows-amd64.zip)
+    needs: [prepare-release]
+    if: always() && (needs.prepare-release.result == 'success' || github.event_name == 'pull_request')
+    runs-on: windows-latest
+    env:
+      VITE_BASE: /bf21a14d8b0eb60f8b95ae0df61162b8/
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: AdaptixServer-rs
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: AdaptixServer-rs/go-extender-host/go.mod
+          cache-dependency-path: AdaptixServer-rs/go-extender-host/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: AdaptixWeb/package-lock.json
+
+      - name: Build deps (Windows — MinGW x64/x86 + make + patch)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-i686-gcc
+            make
+            patch
+
+      - name: Test & build Rust Core (Windows)
+        shell: pwsh
+        working-directory: AdaptixServer-rs
+        run: |
+          $env:Path = "C:\msys64\mingw64\bin;C:\msys64\usr\bin;" + $env:Path
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --bin adaptix-server
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test & build Go Sidecar (Windows)
+        shell: pwsh
+        working-directory: AdaptixServer-rs/go-extender-host
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test -v ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force "..\dist" | Out-Null
+          go build -ldflags="-s -w" -o "..\dist\adaptix-extender-host.exe" ./cmd/extender-host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build web console
+        shell: pwsh
+        working-directory: AdaptixWeb
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "dist\index.html")) { throw "web build missing index.html" }
+
+      - name: Build Extension-Kit BOFs (best-effort)
+        shell: bash
+        run: |
+          export PATH="/c/msys64/mingw64/bin:/c/msys64/mingw32/bin:/c/msys64/usr/bin:$PATH"
+          make -C Extension-Kit all || true
+          echo "Windows BOF objects built: $(find Extension-Kit -name '*.o' | wc -l)"
+
+      - name: Assemble dist-rs and smoke test (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = "dist-rs"
+          if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
+          New-Item -ItemType Directory -Force "$dist\web" | Out-Null
+
+          Copy-Item "AdaptixServer-rs\target\release\adaptix-server.exe" "$dist\adaptixserver.exe"
+          Copy-Item "AdaptixServer-rs\dist\adaptix-extender-host.exe" "$dist\adaptix-extender-host.exe"
+          Copy-Item "AdaptixServer\profile.yaml" "$dist\"
+          Copy-Item "AdaptixServer\404page.html" "$dist\"
+          Copy-Item "AdaptixServer\ssl_gen.sh" "$dist\"
+          Copy-Item "AdaptixServer-rs\scripts\install_beacon_env_windows.ps1" "$dist\install_beacon_env.ps1"
+          Copy-Item -Recurse "AdaptixWeb\dist\*" "$dist\web\"
+          Copy-Item -Recurse "Extension-Kit" "$dist\Extension-Kit"
+
+          @'
+          AdaptixC2 (Rust Core + Go Sidecar) - Windows amd64 Package
+          ==========================================================
+          1. 安装 Beacon / BOF / Agent 编译环境（管理员或普通 PowerShell 运行）：
+             powershell -ExecutionPolicy Bypass -File .\install_beacon_env.ps1
+          2. 启动服务端（含 Web 控制台）：
+             .\adaptixserver.exe -profile profile.yaml -web
+          3. 注意：Go 官方 plugin.Open (.so) 仅支持 Linux / macOS；Windows 版提供完整 Rust Core、
+             QuickJS AxScript、Web 控制台、MCP 接口与 Sidecar IPC 框架，如需加载全部 .so Extenders
+             建议使用 adaptixc2-rs-linux-amd64.zip 部署于 Linux 主机。
+          '@ | Set-Content "$dist\README-WINDOWS.txt" -Encoding UTF8
+
+          # Windows 实时冒烟验证：IPC 握手 + TLS 登录 + MCP
+          $smoke = Join-Path $env:RUNNER_TEMP "smoke-win"
+          if (Test-Path $smoke) { Remove-Item -Recurse -Force $smoke }
+          New-Item -ItemType Directory -Force $smoke | Out-Null
+          Copy-Item "$dist\404page.html" "$smoke\"
+          @'
+          Teamserver:
+            interface: "127.0.0.1"
+            port: 54321
+            endpoint: "/api"
+            password: "changeme"
+            only_password: true
+            cert: "server.rsa.crt"
+            key: "server.rsa.key"
+            tls_autogen: true
+            extenders: []
+            access_token_live_hours: 12
+            refresh_token_live_hours: 168
+          HttpServer:
+            error:
+              status: 404
+              page: "404page.html"
+          '@ | Set-Content "$smoke\smoke.yaml" -Encoding UTF8
+
+          $srvExe = (Resolve-Path "$dist\adaptixserver.exe").Path
+          $scExe  = (Resolve-Path "$dist\adaptix-extender-host.exe").Path
+          $p = Start-Process -FilePath $srvExe -ArgumentList @("-profile","$smoke\smoke.yaml","--data-dir","$smoke\data","--sidecar",$scExe) -WorkingDirectory $smoke -RedirectStandardOutput "$smoke\out.log" -RedirectStandardError "$smoke\err.log" -PassThru
+          try {
+            $health = $null
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 300
+              try {
+                $health = Invoke-RestMethod "http://127.0.0.1:38213/debug/health" -TimeoutSec 2
+                if ($health.sidecar_alive -eq $true) { break }
+              } catch {}
+            }
+            if (-not $health -or $health.sidecar_alive -ne $true) {
+              Get-Content "$smoke\out.log" -ErrorAction SilentlyContinue
+              Get-Content "$smoke\err.log" -ErrorAction SilentlyContinue
+              throw "Windows sidecar health check failed"
+            }
+            Write-Host "Windows Health: $($health | ConvertTo-Json -Compress)"
+
+            $login = Invoke-RestMethod -Uri "https://127.0.0.1:54321/api/login" -Method Post -SkipCertificateCheck -ContentType "application/json" -Body '{"username":"ci","password":"changeme","version":"1.2"}'
+            if (-not $login.access_token) { throw "Windows login failed" }
+
+            $mcp = Invoke-RestMethod -Uri "https://127.0.0.1:54321/api/mcp" -Method Post -SkipCertificateCheck -ContentType "application/json" -Headers @{ Authorization = "Bearer $($login.access_token)" } -Body '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+            $cnt = $mcp.result.tools.Count
+            Write-Host "Windows MCP tools count: $cnt"
+            if ($cnt -lt 24) { throw "Unexpected MCP tools count: $cnt" }
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Get-Process -Name adaptix-extender-host -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 300
+            Remove-Item -Recurse -Force $smoke -ErrorAction SilentlyContinue
+          }
+
+      - name: Publish adaptixc2-rs-windows-amd64.zip to Release
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipPath = Join-Path $env:RUNNER_TEMP "adaptixc2-rs-windows-amd64.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+          Compress-Archive -Path "dist-rs\*" -DestinationPath $zipPath -Force
+          Get-Item $zipPath | Select-Object Name, Length
+          gh release upload "$env:TAG" "$zipPath" --clobber
