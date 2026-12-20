@@ -104,6 +104,7 @@ for arg in "$@"; do
         --no-web)    USE_WEB=0 ;;
         --debug)     USE_DEBUG=1 ;;
         --no-web-build) WEB_BUILD=0 ;;
+        --rust)      SERVER_CORE="${SERVER_CORE:-rust}" ;;
         --profile=*) PROFILE_NAME="${arg#--profile=}" ;;
         -h|--help)
             # 打印文件头注释块（第 2 行起，直到第二条 `# ====` 分隔线）。
@@ -211,7 +212,12 @@ step "[2/3] 构建"
 
 echo "  --- 核心：adaptixserver ---"
 make clean >/dev/null 2>&1 || true
-make server
+if [ "${SERVER_CORE:-go}" = "rust" ]; then
+    make server-rs
+    [ -x "$DIST/adaptix-extender-host" ] || die "adaptix-extender-host 未产出"
+else
+    make server
+fi
 [ -x "$DIST/adaptixserver" ] || die "adaptixserver 未产出"
 
 echo

@@ -1,0 +1,35 @@
+[package]
+name = "adaptix-connector"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+adaptix-protocol.workspace = true
+adaptix-ipc.workspace = true
+adaptix-profile.workspace = true
+adaptix-utils.workspace = true
+adaptix-core.workspace = true
+tokio.workspace = true
+futures.workspace = true
+axum.workspace = true
+axum-server.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+http.workspace = true
+hyper.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+bytes.workspace = true
+dashmap.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+adaptix-db.workspace = true

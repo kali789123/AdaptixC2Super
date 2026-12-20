@@ -385,3 +385,167 @@ jobs:
                    AdaptixServer-windows-amd64.zip; do
             gh release delete-asset "$TAG" "$a" --yes 2>/dev/null && echo "removed stale asset: $a" || true
           done
+
+  adaptix-server-rs:
+    name: AdaptixServer-rs (Rust Core + Go Sidecar)
+    needs: [prepare-release]
+    if: always() && (needs.prepare-release.result == 'success' || github.event_name == 'pull_request')
+    runs-on: ubuntu-24.04
+    env:
+      VITE_BASE: /bf21a14d8b0eb60f8b95ae0df61162b8/
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: AdaptixServer-rs
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: AdaptixServer/go.mod
+          cache-dependency-path: |
+            AdaptixServer/go.sum
+            AdaptixServer/go.work.sum
+            AdaptixServer-rs/go-extender-host/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: AdaptixWeb/package-lock.json
+
+      - name: Install toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential pkg-config libsqlite3-dev \
+            clang nasm mingw-w64 curl jq
+
+      - name: Test Rust Core workspace
+        working-directory: AdaptixServer-rs
+        run: cargo test --workspace
+
+      - name: Test Go Extender Sidecar
+        working-directory: AdaptixServer-rs/go-extender-host
+        run: go test -v ./...
+
+      - name: Build Rust Core + Go Sidecar
+        working-directory: AdaptixServer-rs
+        run: make dist
+
+      - name: Build extenders (.so)
+        working-directory: AdaptixServer
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -eux
+          for d in extenders/*/; do
+            [ -f "$d/Makefile" ] || continue
+            make -C "$d" all
+          done
+
+      - name: Build web console
+        working-directory: AdaptixWeb
+        run: |
+          set -eux
+          npm ci
+          VITE_BASE="$VITE_BASE" npm run build
+
+      - name: Build Extension-Kit BOFs
+        run: |
+          set -eux
+          make -C Extension-Kit all
+
+      - name: Assemble dist-rs and smoke test (.so + AxScript + MCP + Sidecar self-heal)
+        run: |
+          set -euo pipefail
+          DIST=dist-rs
+          rm -rf "$DIST"
+          mkdir -p "$DIST/extenders"
+          cp -f AdaptixServer-rs/dist/adaptixserver "$DIST/"
+          cp -f AdaptixServer-rs/dist/adaptix-extender-host "$DIST/"
+          cp -f AdaptixServer/profile.yaml AdaptixServer/404page.html AdaptixServer/ssl_gen.sh "$DIST/"
+
+          for d in AdaptixServer/extenders/*/dist; do
+            [ -d "$d" ] || continue
+            p="$(basename "$(dirname "$d")")"
+            mkdir -p "$DIST/extenders/$p"
+            cp -a "$d"/. "$DIST/extenders/$p"/
+          done
+          cp -a AdaptixWeb/dist/. "$DIST/web"
+          cp -a Extension-Kit "$DIST/Extension-Kit"
+
+          cd "$DIST"
+          ./adaptixserver -profile profile.yaml -web -debug > smoke.log 2>&1 &
+          SRV_PID=$!
+          trap 'kill $SRV_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:38213/debug/health | grep -q '"sidecar_alive":true'; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          HEALTH="$(curl -sf http://127.0.0.1:38213/debug/health || true)"
+          echo "Health: $HEALTH"
+          echo "$HEALTH" | grep -q '"sidecar_alive":true' || { cat smoke.log; exit 1; }
+
+          # Verify login + MCP tools/list + AxScript commands
+          TOK="$(curl -sk -X POST https://127.0.0.1:8080/api/login \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"ci","password":"changeme","version":"1.2"}' | jq -r '.access_token')"
+          test -n "$TOK" && [ "$TOK" != "null" ] || { cat smoke.log; exit 1; }
+
+          TOOLS_CNT="$(curl -sk -X POST https://127.0.0.1:8080/api/mcp \
+            -H "Authorization: Bearer $TOK" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq '.result.tools | length')"
+          echo "MCP tools count: $TOOLS_CNT"
+          [ "$TOOLS_CNT" -ge 24 ] || { cat smoke.log; exit 1; }
+
+          AX_LEN="$(curl -sk -X POST https://127.0.0.1:8080/api/axscript/commands \
+            -H "Authorization: Bearer $TOK" | jq 'length')"
+          echo "AxScript command batches: $AX_LEN"
+          [ "$AX_LEN" -ge 1 ] || { cat smoke.log; exit 1; }
+
+          # Verify Sidecar crash self-healing
+          SIDECAR_PID="$(pgrep -P "$SRV_PID" -f adaptix-extender-host || true)"
+          if [ -n "$SIDECAR_PID" ]; then
+            kill -9 "$SIDECAR_PID"
+            for i in $(seq 1 20); do
+              if curl -sf http://127.0.0.1:38213/debug/health | grep -q '"sidecar_alive":true'; then
+                break
+              fi
+              sleep 0.5
+            done
+            curl -sf http://127.0.0.1:38213/debug/health | grep -q '"sidecar_alive":true' || { cat smoke.log; exit 1; }
+          fi
+
+          kill "$SRV_PID" || true
+          wait "$SRV_PID" || true
+          trap - EXIT
+          cat smoke.log | tail -n 80
+          if grep -E "plugin was built|open (listener|agent|service)" smoke.log; then
+            echo "[ERROR] Plugin load failures detected in smoke.log"
+            exit 1
+          fi
+          rm -rf data smoke.log server.rsa.crt server.rsa.key
+
+      - name: Publish Rust package to Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          set -euxo pipefail
+          tar czf "$RUNNER_TEMP/adaptixc2-rs-linux-amd64.tar.gz" -C dist-rs .
+          cp AdaptixServer-rs/dist/adaptixserver "$RUNNER_TEMP/AdaptixServer-rs-linux-amd64"
+          cp AdaptixServer-rs/dist/adaptix-extender-host "$RUNNER_TEMP/adaptix-extender-host-linux-amd64"
+          gh release upload "$TAG" \
+            "$RUNNER_TEMP/adaptixc2-rs-linux-amd64.tar.gz" \
+            "$RUNNER_TEMP/AdaptixServer-rs-linux-amd64" \
+            "$RUNNER_TEMP/adaptix-extender-host-linux-amd64" \
+            --clobber

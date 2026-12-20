@@ -1,0 +1,23 @@
+[package]
+name = "adaptix-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+adaptix-protocol.workspace = true
+adaptix-ipc.workspace = true
+adaptix-profile.workspace = true
+adaptix-utils.workspace = true
+adaptix-db.workspace = true
+adaptix-axscript.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+dashmap.workspace = true
+arc-swap.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

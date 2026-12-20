@@ -96,6 +96,18 @@ server: prepare
 	@ cp AdaptixServer/ssl_gen.sh AdaptixServer/profile.yaml AdaptixServer/404page.html ./$(DIST_DIR)/
 	@ echo "[+] done"
 
+server-rs: prepare
+	@ echo "[*] Building adaptixserver (Rust Core) + adaptix-extender-host (Go Sidecar)..."
+	@ $(MAKE) -C AdaptixServer-rs dist
+	@ cp -f AdaptixServer-rs/dist/adaptixserver ./$(DIST_DIR)/adaptixserver
+	@ cp -f AdaptixServer-rs/dist/adaptix-extender-host ./$(DIST_DIR)/adaptix-extender-host
+	@ cp -f AdaptixServer/ssl_gen.sh AdaptixServer/profile.yaml AdaptixServer/404page.html ./$(DIST_DIR)/
+	@ echo "[+] server-rs done"
+
+test-rs:
+	@ $(MAKE) -C AdaptixServer-rs test-rust
+	@ $(MAKE) -C AdaptixServer-rs test-go
+
 ### WEB ###
 
 # 直接拷贝已构建的静态控制台到 dist/web（不跑 npm）
@@ -172,6 +184,9 @@ extension-kit: prepare
 server-ext: clean server extenders web extension-kit
 	@ cp AdaptixServer/extenders/beacon_agent/dist/agent_beacon.so $(DIST_DIR)/extenders/beacon_agent/agent_beacon.so 2>/dev/null || true
 
+server-ext-rs: clean server-rs extenders web extension-kit
+	@ cp AdaptixServer/extenders/beacon_agent/dist/agent_beacon.so $(DIST_DIR)/extenders/beacon_agent/agent_beacon.so 2>/dev/null || true
+
 
 
 ### DOCKER BUILD ###
@@ -234,7 +249,10 @@ help:
 	@ echo "  kharon-sync      - Copy agent_kharon + listener_kharon_http from KHRON_ROOT (default ../Kharon) into extenders + go work sync"
 	@ echo "  server-ext       - Build server + extenders + web + Extension-Kit"
 	@ echo "  server-ext-with-kharon - kharon-sync then server-ext (对齐 setup_kharon.sh 的拷贝步骤)"
-	@ echo "  server           - Build only the server"
+	@ echo "  server           - Build only the Go fallback server"
+	@ echo "  server-rs        - Build Rust Core server + Go Extender Sidecar"
+	@ echo "  server-ext-rs    - Build Rust Core + Sidecar + extenders + web + Extension-Kit"
+	@ echo "  test-rs          - Run Rust workspace and Go sidecar unit tests"
 	@ echo "  web              - Copy Web static assets to dist/web (no npm; WEB_SRC=... optional)"
 	@ echo "  extension-kit    - Copy Extension-Kit to dist/ (default ./Extension-Kit)"
 	@ echo "  clean            - Remove dist directory"
@@ -256,4 +274,4 @@ help:
 	@ echo ""
 	@ echo "Platform: $(UNAME_S) [$(NPROC) proc]"
 
-.PHONY: all extenders kharon-sync server-ext server-ext-with-kharon server web extension-kit clean clean-all docker-build-server docker-build-extenders docker-build-server-ext docker-build-all docker-up docker-down docker-logs docker-restart docker-clean docker-clean-all help prepare
+.PHONY: all extenders kharon-sync server-ext server-ext-with-kharon server server-rs server-ext-rs test-rs web extension-kit clean clean-all docker-build-server docker-build-extenders docker-build-server-ext docker-build-all docker-up docker-down docker-logs docker-restart docker-clean docker-clean-all help prepare

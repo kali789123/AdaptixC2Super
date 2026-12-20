@@ -1,0 +1,271 @@
+================================================================================
+AdaptixServer Rust 重构方案与实施计划（方案 A：Rust Core + Go Extender Sidecar）
+目标仓库：D:\移动云盘同步盘\AdaptixC2\git
+================================================================================
+
+一、架构定位与核心设计原则
+--------------------------------------------------------------------------------
+1. 为什么必须采用“Rust Core + Go Extender Sidecar”
+   - AdaptixServer/core 仅 109 个 Go 文件（约 24,007 LOC + main.go 130 行），重构体量可控；
+   - 但 AdaptixServer/extenders/ 下存在 24 个扩展模块（含二开的 topology、relay、
+     arachne_service、argfuscator、beacon_listener_ws、beacon_listener_https_emu 等），
+     全部通过 core/extender/extender.go 中的 Go plugin.Open("*.so") 与 InitPlugin 加载，
+     直接共享 Go 运行时、结构体指针、interface{}、http.Handler 闭包及 *io.PipeReader/Writer，
+     且 gopher_listener_tcp（505 Go 文件）深度耦合 go-libp2p。
+   - Rust 无法直接 dlopen Go -buildmode=plugin 产物。方案 A 通过进程边界解耦：
+     * Rust 主进程（adaptix-server）：接管全部网络接入、认证、状态管理、Broker、Tunnel、
+       Task 调度、SQLite 持久化、WebUI、MCP、IPDB 与进程守护。
+     * Go Sidecar（adaptix-extender-host）：极简 Go 宿主进程，直接复用现有
+       core/extender + axc2，原封不动加载全部 24 个现有 .so 插件。
+
+2. 核心收益
+   - 性能与内存：消除核心 Broker / Tunnel / WebSocket 网关的 Go GC 抖动与高并发内存膨胀；
+   - 故障隔离：任意 C/Go 插件 panic、CGO 内存损坏或编译子进程失控不会拖垮核心 Teamserver；
+   - 零客户端感知：100% 保持 REST API、JWT+OTP、WebSocket SyncPacket、/channel、/mcp、
+     profile.yaml 及现有 SQLite 数据库结构不变，AdaptixApp (Qt) / AdaptixWeb 无缝直连；
+   - 零插件重写成本：24 个既有 .so 插件及所有二开扩展无需重写即可继续运行。
+
+--------------------------------------------------------------------------------
+二、目标架构拓扑与进程边界
+--------------------------------------------------------------------------------
+                         +------------------------------------+
+  AdaptixApp (Qt)  ----->|                                    |
+  AdaptixWeb (SPA) ----->|  adaptix-server (Rust / Tokio)     |
+  AI / MCP Client  ----->|  - connector (axum + rustls + ws)  |
+                         |  - core (Broker/Tunnel/Task/Event) |
+                         |  - db (rusqlite WAL)               |
+                         |  - profile / ipdb / tlscert        |
+                         +---------+---------------+----------+
+                                   |               |
+           [1] 控制面: gRPC/UDS     |               | [2] 数据面: UDS 二进制多路流
+               (Protobuf 强类型)    |               |     & 本地 HTTP-over-UDS 反代
+                                   v               v
+                         +------------------------------------+
+                         |  adaptix-extender-host (Go)        |
+                         |  - 复用 core/extender + axc2       |
+                         |  - plugin.Open 加载 24 个 .so      |
+                         |  - 本地纯工具: Cp转码/Win32Err/Build |
+                         |  - (过渡期) 托管 core/axscript goja |
+                         +------------------------------------+
+                                   |
+           +-----------------------+-----------------------+
+           v                       v                       v
+    Agent Extenders        Listener Extenders      Service Extenders
+  (beacon/kharon/linux/   (http/ws/dns/smb/tcp/   (notifier/hosting/vnc/
+   macos/gopher .so)       discord/libp2p .so)     topology/relay/argfuscator)
+
+1. 进程托管与自愈
+   - adaptix-server 启动时以子进程形式拉起 adaptix-extender-host，并传入唯一 UDS 路径
+     （Linux 生产默认 Unix Domain Socket，Windows 开发测试降级 TCP loopback + 一次性密钥）。
+   - Rust 侧维护心跳探测（如 2s/次）与进程监控：
+     * 若 Sidecar 异常崩溃，Rust Core 保持所有客户端 WebSocket 与 Agent 会话状态不丢失；
+     * Rust 毫秒级重启 Sidecar，自动重放已激活的 Listener 配置与动态路由注册表；
+     * 处于等待回调的短请求返回可重试错误，客户端无需重新登录。
+
+--------------------------------------------------------------------------------
+三、Rust Cargo Workspace 模块设计
+--------------------------------------------------------------------------------
+建议在仓库中新增独立目录（例如 AdaptixServer-rs/ 或 server-rs/），采用 Cargo Workspace：
+
+  AdaptixServer-rs/
+  ├── Cargo.toml
+  ├── proto/                         # Protobuf 契约定义（控制面 + 流帧格式）
+  ├── crates/
+  │   ├── adaptix-proto/             # tonic/prost 生成代码 + UDS 二进制帧编解码
+  │   ├── adaptix-protocol/          # 对外协议层：REST DTO / SyncPacket(SpType) / MCP JSON-RPC
+  │   ├── adaptix-profile/           # profile.yaml 解析、环境变量覆写、TLS 自签发(rcgen)、api_token
+  │   ├── adaptix-db/                # rusqlite WAL 存储层（100% 兼容现有 11 张表与索引）
+  │   ├── adaptix-utils/             # krypt(AES/Hash/Rand)、JWT/OTP、零拷贝 qqwry.ipdb、编码转换
+  │   ├── adaptix-core/              # Teamserver 状态核心、Broker、TaskManager、TunnelManager、EventManager
+  │   ├── adaptix-connector/         # axum HTTP/HTTPS、动态路由分发、WebUI、WS /connect & /channel、/mcp
+  │   ├── adaptix-axscript/          # (Phase 4) rquickjs / boa_engine 原生 JS 引擎与 ax.* 桥接
+  │   └── adaptix-server/            # CLI 入口（兼容 -debug/-profile/-web）、Sidecar 守护、诊断接口
+  └── go-extender-host/              # 极简 Go Sidecar（基于 go.mod 引入 axc2 与 RPC Server）
+
+--------------------------------------------------------------------------------
+四、关键子系统详细设计
+--------------------------------------------------------------------------------
+
+1. 跨进程协议设计（双平面分离）
+   经源码审计，extenders/* 合计调用核心约 78 个 Ts* 方法，按性能与语义拆分为三类通道：
+
+   (A) 控制平面（gRPC over UDS）
+       - Rust -> Go (ExtenderService)：
+         * LoadPlugins / LoadService / UnloadService
+         * ListenerCreate / ListenerStart / ListenerEdit / ListenerStop / ListenerPause /
+           ListenerResume / ListenerGetProfile / ListenerInternalHandler
+         * AgentGenerate / AgentCreate / AgentProcessData / AgentGetHosted /
+           AgentTaskAction (对应 ExtenderAgent 全部方法)
+         * ServiceCall(operator, function, args)
+         * InvokePreHook(hook_id, event_payload) / DispatchPostHook(...)
+         * (过渡期) AxScriptEval / AxScriptPreHook
+       - Go -> Rust (TeamserverService)：
+         * Agent 类：TsAgentIsExists, TsAgentCreate, TsAgentProcessData, TsAgentSetTick,
+           TsAgentGetHostedAll, TsAgentGetHostedTasks, TsAgentUpdateData,
+           TsAgentUpdateDataPartial(JSON patch), TsAgentTerminate, TsAgentConsoleOutput
+         * Task & GUI 类：TsTaskCreate, TsTaskUpdate, TsTaskGetAvailableAll,
+           TsTaskRunningExists, TsClientGuiDisksWindows, TsClientGuiFiles*, TsClientGuiProcess*
+         * Download / Screenshot / Pivot：TsDownloadAdd/Update/Close/Save, TsScreenshotAdd,
+           TsPivotCreate/Delete, TsGetPivotInfoById/Name
+         * Tunnel 控制类：TsTunnelCreateSocks4/5, TsTunnelCreateLportfwd/Rportfwd,
+           TsTunnelUpdateRportfwd, TsTunnelStart/Stop*, TsTunnelList, TsTunnelChannelExists,
+           TsTunnelConnectionAccept/Direct, TsTunnelConnectionResume/Close/Halt,
+           TsTunnelPause/Resume
+         * Terminal 控制类：TsTerminalConnExists, TsTerminalConnResume, TsTerminalConnClose
+         * 扩展存储 & 服务：TsExtenderDataSave/Load/Delete/Keys, TsServiceSendDataAll/Client
+         * 路由 & Hook：TsEndpointRegister/Unregister/Exists, TsEndpointRegisterPublicRaw,
+           TsEventHookRegister/UnregisterByName
+
+   (B) 高速数据平面（专用 UDS 二进制流，绕过 gRPC Protobuf 序列化开销）
+       - 解决核心痛点：beacon_agent 等插件通过 TsTunnelGetPipe / TsTerminalGetPipe
+         直接获取 *io.PipeReader / *io.PipeWriter，以及 TsTunnelConnectionData /
+         TsTerminalConnData 高频收发原始字节流。
+       - 适配机制：
+         * Go Sidecar 维护 pipeRegistry[stream_key] -> (*io.PipeReader, *io.PipeWriter)。
+           插件调用 TsTunnelGetPipe/TsTerminalGetPipe 时拿到原生 Go Pipe，完全无感知；
+         * Go Sidecar 后台 goroutine 从 PipeReader 读取字节并按轻量化帧格式写入 UDS 数据流：
+           [stream_type: u8 (Tunnel=1, Terminal=2)][stream_id: u32/string_len+bytes]
+           [op: u8 (DATA=1, PAUSE=2, RESUME=3, CLOSE=4, HALT=5)][len: u32][payload]
+         * Rust TunnelManager 直接用 tokio::io::duplex 与 32KB 缓冲池（对应 TunnelBufferSize=0x8000）
+           对接客户端 WebSocket /channel 与 SOCKS5/Lportfwd TCP socket，保留 HiWM(80)/LoWM(20)
+           背压与通道暂停/恢复信号。
+
+   (C) 动态 HTTP 端点代理（解决 TsEndpointRegister / TsEndpointRegisterPublicRaw）
+       - 插件（如 beacon_agent Stager 托管、自定义 Service API）可在运行时动态注册路由。
+       - Rust connector 在 axum 中挂载 fallback dispatcher，查询 ArcSwap<DynamicRouteMap>：
+         * 命中后通过“HTTP-over-UDS”轻量反代连接转发给 Go Sidecar 内建的本地 http.Handler
+           分发器（非公网监听，仅 UDS 内部通信），支持完整 Request/Response 头与流式 Body；
+         * TsEndpointRegister（鉴权路由）先经过 Rust JWT 中间件并注入 X-Adaptix-Username，
+           再转发给 Go Sidecar 回调。
+
+   (D) Go Sidecar 本地闭环直处理（零 RPC 开销）
+       - TsConvertCpToUTF8 / TsConvertUTF8toCp：直接在 Go Sidecar 复用 golang.org/x/text；
+       - TsWin32Error：直接在 Go Sidecar 查表返回；
+       - TsAgentBuildExecute：直接在 Go Sidecar fork 外部编译器（gcc/mingw/make/go），
+         仅通过流式 RPC 上报 TsAgentBuildLog 给 Rust，同时由 Rust build_semaphore
+         控制全局并发度（替代 Go 版 buildMu）并在超时/断连时通知 Sidecar killpg 杀掉整组编译器进程。
+
+2. Rust Core 核心子系统映射
+   - MessageBroker（adaptix-core/broker.rs）：
+     * 复刻 PriorityHigh / PriorityNormal 双优先级发送通道、ClientType(UI/WEB/CLI) 与
+       20+ 个 SyncCategory 订阅过滤；
+     * 使用有序/去重缓冲区复刻 MsgTypeState（Update/Tick 按 StateKey 合并覆盖），
+       并严格保留 75% 告警 / 95% 丢弃 Normal 状态包 / 100% 断开慢客户端的背压规则，
+       以及 maxPreSyncEvents = 8192 预同步缓冲保护与 beginPendingConnect/waitPendingConnect 竞态锁。
+   - Database（adaptix-db）：
+     * 使用 rusqlite 开启 WAL + synchronous=NORMAL + busy_timeout=10000 + cache_size=-64000；
+     * 表结构与索引 100% 沿用现有 Listeners, Chat, Downloads, Screenshots, Agents, Tasks,
+       Consoles, Pivots, Credentials, Targets, ExtenderData，确保可直接挂载旧版 SQLite 文件启动；
+     * 架构优化：单写 Actor 协程（tokio mpsc 批量事务合并高频 LastTick 更新）+ 只读连接池（r2d2/deadpool），
+       既避免 SQLITE_BUSY 又显著提升并发查询响应速度。
+   - Connector（adaptix-connector）：
+     * axum 0.8 + rustls（支持 TLS1.2/1.3 与 profile 配置项，复用 rcgen 自签发逻辑）；
+     * 完整对齐所有路由（/login, /refresh, /otp/*, /connect, /channel, /sync, /subscribe,
+       /agent/*, /listener/*, /tunnel/*, /download/*, /screen/*, /creds/*, /targets/*,
+       /service/*, /axscript/*, /ip/geo, /mcp）；
+     * 完整对齐 WebUI 静态资源检查（inspectWebRoot、staticAssetExt 防止 JS 404 回落 index.html 白屏）
+       与 404page.html 诱饵页行为；
+     * 无状态 MCP 2025-06-18（POST /mcp JSON-RPC 2.0，GET/DELETE 返回 405）。
+   - AxScript 策略（分阶段平滑过渡）：
+     * Phase 1~3：暂由 Go Sidecar 内的 goja 引擎托管（TeamserverBridge 经控制面 RPC 访问 Rust 状态），
+       保证 Extension-Kit/extension-kit.axs 与所有插件 ax_config.axs 100% 语义一致，零风险交付核心；
+     * Phase 4：在 adaptix-axscript 中使用 rquickjs（QuickJS）按桥接清单重写 ax.* 运行时与沙箱校验，
+       通过对比测试后正式将 AxScript 迁入 Rust，Go Sidecar 彻底退化为纯插件运行时容器。
+
+--------------------------------------------------------------------------------
+五、分阶段实施计划与里程碑（Plan & Milestones）
+--------------------------------------------------------------------------------
+
+[Phase 0] 契约冻结与接口梳理（预计 3~5 天）
+  目标：锁定 Rust 与 Go 之间的二进制/语义边界，避免开发期返工。
+  任务：
+  0.1 从 Go module cache 导出 github.com/Adaptix-Framework/axc2 (v1.2.0) 完整类型定义
+      （AgentData, ListenerData, TaskData, BuildProfile, TunnelData, Listing* 等），
+      整理为 adaptix.proto 与 JSON Schema 文档。
+  0.2 梳理全部 78 个 extender->Ts* 方法与 PluginListener / PluginAgent / PluginService /
+      ExtenderAgent / ExtenderListener 方法签名，确定控制面 RPC 与数据面帧格式。
+  0.3 导出并核对全部 SyncPacket (ts_syncpacket.go 中 0x11~0x8x) JSON 序列化字段与类型。
+  0.4 确认跨平台编译/部署目标（优先 Linux x86_64/aarch64，确认 CGO/OpenSSL/rustls 选型）。
+  验收：输出冻结版 adaptix.proto、SyncPacket 黄金测试样本集（JSON fixtures）。
+
+[Phase 1] Cargo Workspace 骨架 + Profile/DB/基础网关上线（预计 1~2 周）
+  目标：不依赖插件即可启动 Rust Server，完成认证、DB 恢复与客户端只读登录。
+  任务：
+  1.1 搭建 AdaptixServer-rs Cargo Workspace、CLI 参数解析（-debug/-profile/-web）与日志系统。
+  1.2 实现 adaptix-profile（YAML 解析、ADAPTIX_* 环境变量覆写、TLS 自签发、api_token 持久化）。
+  1.3 实现 adaptix-db（rusqlite 建表/迁移/索引、单写 Actor、全量 CRUD 单元测试），
+      使用现有生产库副本验证 RestoreData 读盘一致性。
+  1.4 实现 adaptix-utils（AES/Hash、JWT/OTP、零拷贝 qqwry.ipdb 二分查找）。
+  1.5 实现 adaptix-connector 基础路由：/login、/refresh、/otp/generate、/connect (WS)、
+      /sync、/subscribe、WebUI 静态服务、404 诱饵页与 MCP 基础端点（tools/list）。
+  1.6 实现 adaptix-core MessageBroker（双优先级队列、订阅过滤、MsgTypeState 合并与背压）。
+  验收：AdaptixApp (Qt) 与 AdaptixWeb 可登录 Rust Server，完成历史 Agent/Task/Chat/Creds/
+        Targets/Downloads/Screenshots 同步展示，并跑通 ws_race 与背压单元测试。
+
+[Phase 2] Go Extender Sidecar 与控制面闭环（预计 1~2 周）
+  目标：跑通插件加载、Listener 启停、Agent 生成、上线心跳与基础命令执行。
+  任务：
+  2.1 新建 go-extender-host 模块，引入 axc2 与 tonic/gRPC-go，实现 UDS 双向 RPC 客户端/服务端。
+  2.2 在 Go Sidecar 中封装现有 core/extender，加载全部 24 个现有 .so 插件；实现本地直处理方法
+      （Cp 转码、Win32Error、AgentBuildExecute 进程组隔离）。
+  2.3 实现 Rust SidecarSupervisor（拉起、UDS 就绪等待、心跳保活、崩溃自恢复与状态重放）。
+  2.4 打通控制面全链：Listener 创建/启停/持久化恢复 -> AgentGenerate(含 SyncOnce 并发锁) ->
+      Agent 心跳(TsAgentCreate / TsAgentProcessData / TsAgentGetHostedAll) ->
+      Task 创建/下发/更新 -> Console 输出实时同步。
+  2.5 暂将 core/axscript (goja) 挂载于 Go Sidecar，打通命令解析、pre-hook 与 /axscript/* 接口。
+  2.6 打通 Service（notifier、topology、relay、hosting_service 等）与 ExtenderData KV 读写。
+  验收：至少完成 beacon_listener_http + beacon_agent、gopher_listener_tcp + gopher_agent、
+        topology/notifier 插件的完整端到端联调（编译载荷 -> 上线 -> 执行命令 -> 落盘 -> 重启恢复）。
+
+[Phase 3] 高速数据面、动态路由代理与事件系统（预计 1~2 周）
+  目标：补齐高并发 Tunnel/Terminal、上传下载、Stager 动态 HTTP 与 EventManager。
+  任务：
+  3.1 实现 UDS 二进制多路流传输协议及 Go 侧 *io.PipeReader/*io.PipeWriter 适配器。
+  3.2 实现 Rust TunnelManager（SOCKS4/SOCKS5、Lportfwd、Rportfwd、HiWM/LoWM 流控）与
+      /channel WebSocket 处理（channel_tunnel / channel_terminal / channel_agent_build）。
+  3.3 实现文件上传下载流（/otp/upload/temp、/otp/download/sync、TsDownload*）与截图接口。
+  3.4 实现动态 HTTP 路由分发（ArcSwap 路由表 + HTTP-over-UDS 反代），验证 Stager
+      TsEndpointRegisterPublicRaw 与插件自定义端点。
+  3.5 实现 Rust EventManager（Hook 注册表、超时控制、PreHook 同步阻塞回调 Sidecar）。
+  3.6 补齐 MCP 全量工具（agent_command、agent_tasks 等）。
+  验收：SOCKS5 大流量传输与交互式 Terminal 长时间稳态压测无内存泄漏/死锁；Stager 公网端点正常下载；
+        MCP 工具经 Claude/Cursor 客户端实测通过。
+
+[Phase 4] AxScript 原生 Rust 化（可选，预计 1~2 周）
+  目标：将 3,671 LOC 的 JS 运行时迁出 Go Sidecar，减少跨进程命令解析延迟。
+  任务：
+  4.1 评估选型（推荐 rquickjs，备选 boa_engine），构建 adaptix-axscript crate。
+  4.2 按桥接清单实现 ax.* API、命令构建器、参数解析器、文件沙箱路径校验与 setPreHook。
+  4.3 使用仓库现有 Extension-Kit/extension-kit.axs 与 24 个插件的 ax_config.axs 做全量回归比对
+      （Go goja vs Rust rquickjs 输出/schema/命令组一致性校验）。
+  验收：所有内置及自定义 .axs 脚本解析与 hook 行为与 Go 原版 100% 一致后切换默认开关。
+
+[Phase 5] 灰度验证、压测对比与构建交付流水线（预计 1 周）
+  目标：生产就绪，并接入仓库 Makefile / Docker 构建。
+  任务：
+  5.1 基准压测对比（Go 原版 vs Rust+Sidecar）：
+      - 1000+ 模拟 Agent 并发心跳下的 RSS 内存、P99 延迟与 CPU 占用；
+      - 多操作员高并发 Console 输出下 Broker 背压稳定性；
+      - 高频 SOCKS5 隧道吞吐与关闭回收（确认无句柄/协程/任务泄漏）；
+      - 人工 kill -9 杀掉 go-extender-host 测试 Rust 主进程自愈与 Listener 恢复时长。
+  5.2 更新根 Makefile 与 docker-compose 构建目标，输出 dist/adaptixserver (Rust) +
+      dist/adaptix-extender-host (Go) + dist/extenders/*.so，保持原有部署目录结构与启动命令兼容。
+  5.3 保留 Go 原版 Server 构建 target 作为应急回退路径，完成文档更新。
+
+--------------------------------------------------------------------------------
+六、关键风险与应对清单
+--------------------------------------------------------------------------------
+1. axc2 结构体字段/默认值偏移：
+   - 风险：Go struct 零值序列化规则（omitempty、nil slice vs empty slice）与 Rust Serde 差异。
+   - 对策：Phase 0 建立覆盖所有 SyncPacket 与 REST 响应的 JSON 黄金对比测试集，自动校验字段对齐。
+2. Sidecar 崩溃后插件内状态丢失（如内存中的 activeListener、正在连接的 gopher libp2p 节点）：
+   - 风险：Sidecar 重启可自动恢复监听端口，但瞬时中断的 P2P/Socket 连接会断开。
+   - 对策：隔离策略保证核心 Teamserver（操作员会话、DB、历史数据、其他协议状态）完全存活，
+     由心跳自愈恢复 Listener 监听；仅提示瞬断而非全服宕机。
+3. 跨进程调试复杂度上升：
+   - 对策：在统一日志格式中注入 trace_id / request_id，Rust 主进程接管 Sidecar stdout/stderr
+     并统一写入日志仓库，支持单命令启动与联动退出（Rust 退出时发送 SIGTERM 并确保清理 Sidecar）。
+4. 开发投入节奏控制：
+   - 原则：严禁在 Phase 1~3 期间顺手重写任何现成 .so 插件内部逻辑（如 gopher_listener_tcp 或
+     beacon_agent）；所有插件均以零修改复用为前提，先拿稳 Rust Core 收益再谈后续原生化。
+================================================================================

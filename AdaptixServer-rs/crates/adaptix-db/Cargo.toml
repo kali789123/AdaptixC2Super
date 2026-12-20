@@ -1,0 +1,15 @@
+[package]
+name = "adaptix-db"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+adaptix-protocol.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

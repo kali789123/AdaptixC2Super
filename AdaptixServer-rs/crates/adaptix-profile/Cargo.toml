@@ -1,0 +1,12 @@
+[package]
+name = "adaptix-profile"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+adaptix-utils.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
+rcgen.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

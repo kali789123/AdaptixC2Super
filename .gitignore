@@ -78,3 +78,8 @@ AdaptixWeb/dist/
 AdaptixWeb/scripts/
 AdaptixWeb/dev-harness/
 AdaptixWeb/_*
+
+# Rust Core + Sidecar build outputs
+/dist-rs/
+AdaptixServer-rs/target/
+AdaptixServer-rs/dist/
